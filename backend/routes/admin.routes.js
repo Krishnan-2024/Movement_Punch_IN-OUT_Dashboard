@@ -1,112 +1,143 @@
+console.log("🔥 ADMIN ROUTES – FINAL WORKING VERSION");
+
 const router = require("express").Router();
-const { sql, pool } = require("../db");
+const { sql, poolPromise } = require("../db");
+const jwt = require("jsonwebtoken");
 
-/**
- * Employee Punch IN / OUT
- * Supports RFID / Barcode / Manual entry
- */
-router.post("/punch", async (req, res) => {
+const ADMIN_SECRET = "SYRMA_ADMIN_SECRET_2026";
+
+/* ================= AUTH ================= */
+function auth(req, res, next) {
   try {
-    let { empId, unit } = req.body;
+    const token = req.headers["x-admin-token"];
+    if (!token) return res.status(401).json({ message: "No token" });
+    jwt.verify(token, ADMIN_SECRET);
+    next();
+  } catch {
+    return res.status(401).json({ message: "Unauthorized" });
+  }
+}
 
-    // Normalize
-    empId = String(empId || "").trim();
-    unit = String(unit || "").trim();
+/* ================= LOGIN ================= */
+router.post("/login", async (req, res) => {
+  try {
+    const pool = await poolPromise;
 
-    // Validation
-    if (!empId || isNaN(empId)) {
-      return res.status(400).json({
-        success: false,
-        message: "Valid Employee ID is required"
-      });
-    }
+    const r = await pool.request()
+      .input("u", sql.NVarChar, req.body.username)
+      .input("p", sql.NVarChar, req.body.password)
+      .query(`
+        SELECT AdminID
+        FROM AdminUsers
+        WHERE Username=@u AND Password=@p AND IsActive=1
+      `);
 
-    if (!unit) {
-      return res.status(400).json({
-        success: false,
-        message: "Unit is required"
-      });
-    }
+    if (!r.recordset.length)
+      return res.status(401).json({ message: "Invalid login" });
 
-    const conn = await pool;
+    const token = jwt.sign(
+      { adminId: r.recordset[0].AdminID },
+      ADMIN_SECRET,
+      { expiresIn: "8h" }
+    );
 
-    await conn.request()
-      .input("EmpID", sql.Int, parseInt(empId))
-      .input("Unit", sql.NVarChar(20), unit)
-      .execute("SP_AttendancePunch");
+    res.json({ token });
 
-    res.json({
-      success: true,
-      message: "Punch recorded successfully",
-      empId,
-      unit,
-      timestamp: new Date()
-    });
-
-  } catch (error) {
-    console.error("Punch error:", error);
-    res.status(500).json({
-      success: false,
-      message: "Server error while punching attendance"
-    });
+  } catch (err) {
+    console.error("LOGIN ERROR:", err);
+    res.status(500).json({ message: err.message });
   }
 });
 
-/**
- * Live Attendance Dashboard (Today)
- */
-router.get("/live", async (req, res) => {
-  try {
-    const conn = await pool;
 
-    const data = await conn.request().query(`
-      SELECT *
-      FROM VW_LiveAttendanceToday
-      ORDER BY InTime DESC
+
+/* ================= GET LAST 7 ADMIN EMPLOYEES ================= */
+router.get("/employees", auth, async (req, res) => {
+  try {
+    const pool = await poolPromise;
+
+    const r = await pool.request().query(`
+      SELECT TOP 7
+        EMPCODE AS EmpID,
+        EMPNAME AS EmpName,
+        [ORG UNIT - 1] AS EmpDept,
+        LOCATION_NAME AS Unit
+      FROM Offrolls
+      WHERE IS_ADMIN_CREATED = 1
+      ORDER BY S#NO DESC
     `);
 
-    res.json({
-      success: true,
-      count: data.recordset.length,
-      data: data.recordset
-    });
+    res.json(r.recordset);
 
-  } catch (error) {
-    console.error("Live dashboard error:", error);
-    res.status(500).json({
-      success: false,
-      message: "Failed to fetch live attendance"
-    });
+  } catch (err) {
+    console.error("FETCH EMP ERROR:", err);
+    res.status(500).json({ message: err.message });
   }
 });
 
-/**
- * Headcount Summary (Dashboard Cards)
- */
-router.get("/headcount", async (req, res) => {
+
+
+/* ================= ADD EMPLOYEE ================= */
+router.post("/employee", auth, async (req, res) => {
   try {
-    const conn = await pool;
+    const { empId, name, dept, unit } = req.body;
 
-    const result = await conn.request().query(`
-      SELECT
-        COUNT(*) AS TotalToday,
-        SUM(CASE WHEN OutTime IS NULL THEN 1 ELSE 0 END) AS Inside,
-        SUM(CASE WHEN OutTime IS NOT NULL THEN 1 ELSE 0 END) AS Outside
-      FROM AttendanceRegister
-      WHERE PunchDate = CAST(GETDATE() AS DATE)
-    `);
+    console.log("➕ ADMIN ADD:", req.body);
 
-    res.json({
-      success: true,
-      summary: result.recordset[0]
-    });
+    if (!empId || !name || !dept || !unit)
+      return res.status(400).json({ message: "All fields required" });
 
-  } catch (error) {
-    console.error("Headcount error:", error);
-    res.status(500).json({
-      success: false,
-      message: "Failed to fetch headcount"
-    });
+    const pool = await poolPromise;
+
+    // check exists
+    const chk = await pool.request()
+      .input("id", sql.NVarChar, empId)
+      .query(`SELECT 1 FROM Offrolls WHERE EMPCODE=@id`);
+
+    if (chk.recordset.length)
+      return res.status(409).json({ message: "Employee already exists" });
+
+    // insert
+    await pool.request()
+      .input("id", sql.NVarChar, empId)
+      .input("name", sql.NVarChar, name)
+      .input("dept", sql.NVarChar, dept)
+      .input("unit", sql.NVarChar, unit)
+      .query(`
+        INSERT INTO Offrolls
+        (EMPCODE, EMPNAME, [ORG UNIT - 1], LOCATION_NAME, CREATED_BY, IS_ADMIN_CREATED)
+        VALUES
+        (@id, @name, @dept, @unit, 'ADMIN', 1)
+      `);
+
+    res.json({ success: true });
+
+  } catch (err) {
+    console.error("ADD ERROR:", err);
+    res.status(500).json({ message: err.message });
+  }
+});
+
+
+
+/* ================= DELETE ================= */
+router.delete("/employee/:id", auth, async (req, res) => {
+  try {
+    const pool = await poolPromise;
+
+    await pool.request()
+      .input("id", sql.NVarChar, req.params.id)
+      .query(`
+        DELETE FROM Offrolls
+        WHERE EMPCODE=@id
+        AND IS_ADMIN_CREATED=1
+      `);
+
+    res.json({ success: true });
+
+  } catch (err) {
+    console.error("DELETE ERROR:", err);
+    res.status(500).json({ message: err.message });
   }
 });
 

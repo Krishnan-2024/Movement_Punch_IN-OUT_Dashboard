@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Admin Login – SYRMA</title>
+
+<style>
+body{
+  margin:0;
+  height:100vh;
+  display:flex;
+  justify-content:center;
+  align-items:center;
+  font-family:"Segoe UI",Arial;
+  background:#f4f7fb;
+}
+.card{
+  width:340px;
+  background:#fff;
+  padding:28px;
+  border-radius:14px;
+  box-shadow:0 10px 25px rgba(0,0,0,.12);
+  text-align:center;
+}
+.card img{height:40px;margin-bottom:10px}
+.card h2{margin:10px 0 20px}
+.card input{
+  width:100%;
+  padding:10px;
+  margin-bottom:14px;
+  border-radius:6px;
+  border:1px solid #ccc;
+}
+.card button{
+  width:100%;
+  padding:10px;
+  border:none;
+  border-radius:6px;
+  background:#22c55e;
+  color:#fff;
+  font-weight:700;
+  cursor:pointer;
+}
+.error{color:#ef4444;margin-top:10px}
+</style>
+</head>
+
+<body>
+
+<div class="card">
+  <img src="https://companieslogo.com/img/orig/SYRMA.NS_BIG-b83dd874.png">
+  <h2>Admin Login</h2>
+
+  <input id="username" placeholder="Username">
+  <input id="password" type="password" placeholder="Password">
+
+  <button onclick="login()">Login</button>
+
+  <div class="error" id="err"></div>
+</div>
+
+<script>
+async function login(){
+  const u = username.value.trim();
+  const p = password.value.trim();
+
+  if(!u || !p){
+    err.innerText = "Enter username & password";
+    return;
+  }
+
+  try{
+    const r = await fetch("/api/admin/login",{
+      method:"POST",
+      headers:{ "Content-Type":"application/json" },
+      body:JSON.stringify({ username:u, password:p })
+    });
+
+    const data = await r.json();
+
+    if(!r.ok){
+      err.innerText = data.message || "Login failed";
+      return;
+    }
+
+    localStorage.setItem("adminToken", data.token);
+
+    // ✅ SUCCESS REDIRECT
+    location.href = "/admin/admin.html";
+
+  }catch(e){
+    err.innerText = "Server not reachable";
+  }
+}
+</script>
+
+</body>
+</html>
